@@ -33,14 +33,14 @@
 package org.firstinspires.ftc.teamcode;
 
 import static com.qualcomm.robotcore.hardware.DcMotor.ZeroPowerBehavior.BRAKE;
+import com.qualcomm.robotcore.hardware.PIDFCoefficients;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.CRServo;
+import com.qualcomm.robotcore.hardware.DcMotorSimple;
 
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
-import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotor;
-import com.qualcomm.robotcore.hardware.DcMotorEx;
-import com.qualcomm.robotcore.hardware.DcMotorSimple;
-import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
@@ -48,13 +48,8 @@ import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 
 
 /*
- * This file includes an autonomous file for the goBILDA® StarterBot for the
- * 2026-2027 FIRST® Tech Challenge season BIOBUZZ™. It leverages a differential/Skid-Steer system
- * for robot mobility, one motor driving an intake roller, two servos which pull elements out of
- * corners, and a high-speed launcher motor.
- *
- * This robot starts up against the playing field wall and launches all four projectiles
- * before driving away from the wall.
+ * This file includes a straight-driving autonomous routine for the goBILDA® StarterBot.
+ * It uses the differential/Skid-Steer drivetrain and does not use an intake or launcher.
  *
  * This program leverages a "state machine" - an Enum which captures the state of the robot
  * at any time. As it moves through the autonomous period and completes different functions,
@@ -66,19 +61,6 @@ import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 //@Disabled
 public class StarterBotAuto extends OpMode
 {
-    /*
-     * These two variables are used to control the velocity of the launcher motor.
-     * They are both in encoder ticks per second. The motors we use in the FIRST Tech Challenge
-     * have encoders with a resolution of 28 ticks per revolution. We can convert this to RPM
-     * by dividing the value by 28, to get to revolutions per second, before multiplying by 60
-     * to get revolutions per minute.
-     * We pass the target velocity variable to our motor to set the goal. We use the min velocity
-     * in the launch() function to only run the windmill servo when the motor is spinning fast
-     * enough to make a successful throw.
-     */
-    public final int LAUNCHER_TARGET_VELOCITY = 1250;
-    public final int LAUNCHER_MIN_VELOCITY = 1200;
-
     /*
      * Here we capture a few variables used in driving the robot. DRIVE_SPEED and ROTATE_SPEED
      * are from 0-1, with 1 being full speed. Encoder ticks per revolution is specific to the motor
@@ -93,27 +75,27 @@ public class StarterBotAuto extends OpMode
     final double WHEEL_DIAMETER_MM = 96;
     final double ENCODER_TICKS_PER_REV = 537.7;
     final double TICKS_PER_MM = (ENCODER_TICKS_PER_REV / (WHEEL_DIAMETER_MM * Math.PI));
-    final double TRACK_WIDTH_MM = 402;
+    final double TRACK_WIDTH_MM = 406;
+    public static double INTAKE_TEST_POWER = 1.0;
+    public static double FLYWHEEL_P = 12.0;
+    public static double FLYWHEEL_I = 0.0;
+    public static double FLYWHEEL_D = 0.0;
+    public static double FLYWHEEL_F = 11.8;
 
-
-    // Create a variable to set to the intake.
-    double intakePower = 0;
 
     /*
-     * Here we create a timer which we use in our drive function, and a timer to control the flow
-     * of our auto as a whole.
+     * Here we create a timer which we use in our drive function.
      */
     private ElapsedTime driveTimer = new ElapsedTime();
-    private ElapsedTime autoTimer = new ElapsedTime();
 
     // Declare OpMode members.
     private DcMotor leftDrive = null;
     private DcMotor rightDrive = null;
-    private DcMotorEx launcher = null;
-    private DcMotor intake = null;
-    private CRServo leftIntakeServo = null;
-    private CRServo rightIntakeServo = null;
-    private CRServo windmillServo = null;
+    public DcMotor intake;
+    public DcMotorEx launcher;
+    public CRServo leftIntakeServo;
+    public CRServo rightIntakeServo;
+    public CRServo windmill;
 
     /*
      * TECH TIP: State Machines
@@ -122,13 +104,15 @@ public class StarterBotAuto extends OpMode
      * The core advantage of a state machine is that it allows us to continue to loop through code,
      * and only run the bits of code we need to at different times. This state machine is called the
      * "AutonomousState." It reflects the current state of our auto.
-     * It starts at LAUNCH, and we can use higher level code to cycle through these states.
+     * It starts at DRIVE, and we can use higher level code to cycle through these states.
      * This allows us to write functions and autonomous routines in a way that avoids
      * loops within loops, and "waits."
      */
     private enum AutonomousState {
-        LAUNCH,
         DRIVE,
+        TURN,
+        INTAKE,
+        BACK,
         COMPLETE
     }
 
@@ -139,19 +123,31 @@ public class StarterBotAuto extends OpMode
      * Here we just have one.
      */
     private AutonomousState autonomousState;
+    
+    public void configureFlywheelPid() {
+        launcher.setDirection(DcMotor.Direction.FORWARD);
+        launcher.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        launcher.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
+        launcher.setPIDFCoefficients(
+                DcMotor.RunMode.RUN_USING_ENCODER,
+                new PIDFCoefficients(FLYWHEEL_P, FLYWHEEL_I, FLYWHEEL_D, FLYWHEEL_F)
+        );
+    }
 
+    public void setIntake(double power) {
+        intake.setPower(power);
+        leftIntakeServo.setPower(power);
+        rightIntakeServo.setPower(power);
+    }
     /*
      * This code runs ONCE when the driver hits INIT.
      */
     @Override
     public void init() {
         /*
-         * Here we set the first step of our autonomous state machine by setting
-         * autonomousState = AutonomousState.LAUNCH. Later in our code, we will progress through
-         * the state machine by moving to other enum members.
-         * We do the same for our launcher state machine, setting it to IDLE before we use it later.
+         * Here we set the first step of our autonomous state machine to drive straight.
          */
-        autonomousState = AutonomousState.LAUNCH;
+        autonomousState = AutonomousState.DRIVE;
 
 
         /*
@@ -161,11 +157,6 @@ public class StarterBotAuto extends OpMode
          */
         leftDrive = hardwareMap.get(DcMotor.class, "left_drive");
         rightDrive = hardwareMap.get(DcMotor.class, "right_drive");
-        intake = hardwareMap.get(DcMotor.class, "intake");
-        launcher = hardwareMap.get(DcMotorEx.class, "launcher");
-        windmillServo = hardwareMap.get(CRServo.class, "windmill");
-        leftIntakeServo = hardwareMap.get(CRServo.class, "left_intake_servo");
-        rightIntakeServo = hardwareMap.get(CRServo.class, "right_intake_servo");
 
         /*
          * To drive forward, most robots need the motor on one side to be reversed,
@@ -190,32 +181,17 @@ public class StarterBotAuto extends OpMode
          */
         leftDrive.setZeroPowerBehavior(BRAKE);
         rightDrive.setZeroPowerBehavior(BRAKE);
-        intake.setZeroPowerBehavior(BRAKE);
+        
+        intake = hardwareMap.get(DcMotor.class, "intake");
+        launcher = hardwareMap.get(DcMotorEx.class, "launcher");
+        leftIntakeServo = hardwareMap.get(CRServo.class, "left_intake_servo");
+        rightIntakeServo = hardwareMap.get(CRServo.class, "right_intake_servo");
+        windmill = hardwareMap.get(CRServo.class, "windmill");
 
-        /*
-         * Here we set our launcher to the RUN_USING_ENCODER runmode.
-         * If you notice that you have no control over the velocity of the motor, it just jumps
-         * right to a number much higher than your set point, make sure that your encoders are plugged
-         * into the port right beside the motor itself. And that the motors polarity is consistent
-         * through any wiring.
-         */
-        launcher.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-
-        launcher.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER, new PIDFCoefficients(40, 0, 0, 12.5));
-
-        /*
-         * set Feeders to an initial value to initialize the servo controller
-         */
-        leftIntakeServo.setPower(0);
-        rightIntakeServo.setPower(0);
-        windmillServo.setPower(0);
-
-        /*
-         * Much like our drivetrain motors, we set the right intake servo to reverse so that both
-         * servos work to pull elements into the intake.
-         */
+        // Configure Intake & Corner Gecko Servos
+        intake.setDirection(DcMotor.Direction.FORWARD);
+        intake.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         rightIntakeServo.setDirection(DcMotorSimple.Direction.REVERSE);
-        windmillServo.setDirection(DcMotorSimple.Direction.REVERSE);
 
         // Tell the driver that initialization is complete.
         telemetry.addData("Status", "Initialized");
@@ -233,7 +209,6 @@ public class StarterBotAuto extends OpMode
      */
     @Override
     public void start() {
-        autoTimer.reset();
     }
 
     /*
@@ -251,25 +226,33 @@ public class StarterBotAuto extends OpMode
          * we know our enum isn't reflecting a different state.
          */
         switch (autonomousState) {
-            case LAUNCH:
-                launch(true);
-                if(autoTimer.seconds() > 10){
-                    launch(false);
-                    intakePower = 0;
-                    autonomousState = AutonomousState.DRIVE;
+            case DRIVE:
+                setIntake(Math.abs(INTAKE_TEST_POWER));
+                if(drive(DRIVE_SPEED, 900, DistanceUnit.MM, 2)){
+                    setIntake(0.0);
+                    autonomousState = AutonomousState.BACK;
                 }
                 break;
-            case DRIVE:
-                if(drive(DRIVE_SPEED, -120, DistanceUnit.MM, 2)){
+            case BACK:
+                //setIntake(Math.abs(INTAKE_TEST_POWER));
+                if(drive(DRIVE_SPEED, -900, DistanceUnit.MM, 2)){
+                    setIntake(0.0);
                     autonomousState = AutonomousState.COMPLETE;
                 }
                 break;
+            case TURN:
+                if(rotate(DRIVE_SPEED, -90, AngleUnit.DEGREES, 2)){
+                    autonomousState = AutonomousState.DRIVE;
+                }
+                break;
+            case INTAKE:
+                setIntake(Math.abs(INTAKE_TEST_POWER));
+                autonomousState = AutonomousState.COMPLETE;
             case COMPLETE:
                 telemetry.addLine("Auto Complete!");
                 break;
         }
 
-        intake.setPower(intakePower);
 
         /*
          * Here is our telemetry that keeps us informed of what is going on in the robot. Since this
@@ -293,21 +276,6 @@ public class StarterBotAuto extends OpMode
      */
     @Override
     public void stop() {
-    }
-
-    void launch(boolean input) {
-        if (input) {
-            launcher.setVelocity(LAUNCHER_TARGET_VELOCITY);
-        } else {
-            launcher.setVelocity(0);
-        }
-
-        if (input && launcher.getVelocity() > LAUNCHER_MIN_VELOCITY) {
-            windmillServo.setPower(1);
-            intakePower += 0.5;
-        } else {
-            windmillServo.setPower(0);
-        }
     }
 
     /**
